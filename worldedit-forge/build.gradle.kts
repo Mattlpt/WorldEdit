@@ -59,7 +59,13 @@ configure<UserDevExtension> {
             workingDirectory = project.file("run").canonicalPath
             source(sourceSets["main"])
             lazyToken("minecraft_classpath") {
-                apiClasspath.resolve().joinToString(File.pathSeparator) { it.absolutePath }
+                // ForgeGradle already puts the external libraries of the runtime classpath (Guava,
+                // Gson...) on this classpath: listing them twice makes the bootstrap launcher fail
+                // with "Duplicate key". Only add what is missing, such as the worldedit-core jar.
+                val external = configurations["runtimeClasspath"].resolve()
+                    .filter { it.path.contains("${File.separator}modules-2${File.separator}") }
+                (apiClasspath.resolve() - external.toSet())
+                    .joinToString(File.pathSeparator) { it.absolutePath }
             }
         }
         create("client", runConfig)
