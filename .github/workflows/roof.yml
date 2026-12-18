@@ -1,0 +1,27 @@
+name: Build Forge jar (roof)
+
+on:
+  push:
+    branches: [ toit ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v3
+      - name: Set up JDK 17
+        uses: actions/setup-java@v3
+        with:
+          java-version: 17
+          distribution: 'temurin'
+          cache: 'gradle'
+      - name: Build, test and check
+        run: ./gradlew :worldedit-core:check :worldedit-forge:build -s
+      - name: Upload Forge jar
+        uses: actions/upload-artifact@v3
+        with:
+          name: worldedit-forge
+          path: worldedit-forge/build/libs/*-dist.jar

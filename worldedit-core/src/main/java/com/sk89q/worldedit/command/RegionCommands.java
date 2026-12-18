@@ -33,6 +33,7 @@ import com.sk89q.worldedit.function.GroundFunction;
 import com.sk89q.worldedit.function.RegionFunction;
 import com.sk89q.worldedit.function.block.BlockReplace;
 import com.sk89q.worldedit.function.generator.FloraGenerator;
+import com.sk89q.worldedit.function.generator.RoofShape;
 import com.sk89q.worldedit.function.mask.ExistingBlockMask;
 import com.sk89q.worldedit.function.mask.Mask;
 import com.sk89q.worldedit.function.mask.MaskIntersection;
@@ -44,6 +45,7 @@ import com.sk89q.worldedit.function.visitor.RegionVisitor;
 import com.sk89q.worldedit.internal.annotation.Offset;
 import com.sk89q.worldedit.internal.annotation.Selection;
 import com.sk89q.worldedit.internal.expression.ExpressionException;
+import com.sk89q.worldedit.math.BlockVector2;
 import com.sk89q.worldedit.math.BlockVector3;
 import com.sk89q.worldedit.math.Vector3;
 import com.sk89q.worldedit.math.convolution.GaussianKernel;
@@ -52,8 +54,10 @@ import com.sk89q.worldedit.math.convolution.HeightMapFilter;
 import com.sk89q.worldedit.math.noise.RandomNoise;
 import com.sk89q.worldedit.regions.ConvexPolyhedralRegion;
 import com.sk89q.worldedit.regions.CuboidRegion;
+import com.sk89q.worldedit.regions.Polygonal2DRegion;
 import com.sk89q.worldedit.regions.Region;
 import com.sk89q.worldedit.regions.RegionOperationException;
+import com.sk89q.worldedit.registry.state.Property;
 import com.sk89q.worldedit.util.TreeGenerator.TreeType;
 import com.sk89q.worldedit.util.formatting.component.TextUtils;
 import com.sk89q.worldedit.util.formatting.text.Component;
@@ -61,6 +65,7 @@ import com.sk89q.worldedit.util.formatting.text.TextComponent;
 import com.sk89q.worldedit.util.formatting.text.TranslatableComponent;
 import com.sk89q.worldedit.world.RegenOptions;
 import com.sk89q.worldedit.world.World;
+import com.sk89q.worldedit.world.block.BaseBlock;
 import org.enginehub.piston.annotation.Command;
 import org.enginehub.piston.annotation.CommandContainer;
 import org.enginehub.piston.annotation.param.Arg;
@@ -69,6 +74,8 @@ import org.enginehub.piston.annotation.param.Switch;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import javax.annotation.Nullable;
 
 import static com.sk89q.worldedit.command.util.Logging.LogMode.ALL;
 import static com.sk89q.worldedit.command.util.Logging.LogMode.ORIENTATION_REGION;
@@ -180,6 +187,102 @@ public class RegionCommands {
 
         actor.printInfo(TranslatableComponent.of("worldedit.curve.changed", TextComponent.of(blocksChanged)));
         return blocksChanged;
+    }
+
+    @Command(
+        name = "/roof",
+        desc = "Builds a roof over a selection with 4 corners",
+        descFooter = "Use a cuboid selection, or a polygonal selection of exactly 4 points placed in order"
+            + " around the base. The roof starts one block above the top of the selection."
+    )
+    @CommandPermissions("worldedit.region.roof")
+    @Logging(REGION)
+    public int roof(Actor actor, EditSession editSession,
+                    @Selection Region region,
+                    @Arg(desc = "bloc for full blocks, dalle for slabs")
+                        RoofShape.Mode mode,
+                    @Arg(desc = "The shape: pignon, croupe, arrondi or plat")
+                        RoofShape.Shape shape,
+                    @Arg(desc = "The pattern of blocks to place")
+                        Pattern pattern) throws WorldEditException {
+        List<BlockVector2> corners;
+        if (region instanceof CuboidRegion) {
+            BlockVector3 min = region.getMinimumPoint();
+            BlockVector3 max = region.getMaximumPoint();
+            corners = ImmutableList.of(
+                BlockVector2.at(min.getX(), min.getZ()),
+                BlockVector2.at(max.getX(), min.getZ()),
+                BlockVector2.at(max.getX(), max.getZ()),
+                BlockVector2.at(min.getX(), max.getZ())
+            );
+        } else if (region instanceof Polygonal2DRegion) {
+            corners = ((Polygonal2DRegion) region).getPoints();
+            if (corners.size() != 4) {
+                actor.printError(TranslatableComponent.of("worldedit.roof.point-count",
+                    TextComponent.of(corners.size())));
+                return 0;
+            }
+        } else {
+            actor.printError(TranslatableComponent.of("worldedit.roof.invalid-type"));
+            return 0;
+        }
+
+        RoofShape roof;
+        try {
+            roof = RoofShape.compute(corners, shape, mode);
+        } catch (IllegalArgumentException e) {
+            actor.printError(TranslatableComponent.of("worldedit.roof.not-convex"));
+            return 0;
+        }
+
+        int baseY = region.getMaximumPoint().getY() + 1;
+        int affected = 0;
+        for (Map.Entry<BlockVector3, RoofShape.Part> entry : roof.getBlocks().entrySet()) {
+            BlockVector3 offset = entry.getKey();
+            BlockVector3 position = BlockVector3.at(offset.getX(), baseY + offset.getY(), offset.getZ());
+            BaseBlock block = pattern.applyBlock(position);
+            if (mode == RoofShape.Mode.DALLE) {
+                Property<Object> slabType = getSlabTypeProperty(block);
+                if (slabType == null) {
+                    actor.printError(TranslatableComponent.of("worldedit.roof.not-a-slab",
+                        TextComponent.of(block.getBlockType().getId())));
+                    return affected;
+                }
+                block = block.with(slabType, slabTypeValue(entry.getValue()));
+            }
+            if (editSession.setBlock(position, block)) {
+                affected++;
+            }
+        }
+
+        actor.printInfo(TranslatableComponent.of("worldedit.roof.created", TextComponent.of(affected)));
+        return affected;
+    }
+
+    /**
+     * Gets the "type" property of a slab, if the block has one with bottom, top and double values.
+     */
+    @Nullable
+    private static Property<Object> getSlabTypeProperty(BaseBlock block) {
+        Property<?> property = block.getBlockType().getPropertyMap().get("type");
+        if (property == null || !property.getValues().containsAll(ImmutableList.of("bottom", "top", "double"))) {
+            return null;
+        }
+        @SuppressWarnings("unchecked")
+        Property<Object> slabType = (Property<Object>) property;
+        return slabType;
+    }
+
+    private static String slabTypeValue(RoofShape.Part part) {
+        switch (part) {
+            case BOTTOM:
+                return "bottom";
+            case TOP:
+                return "top";
+            case FULL:
+            default:
+                return "double";
+        }
     }
 
     @Command(
